@@ -1,28 +1,24 @@
-// Storage adapter. Phase 2 replaces the `LocalStorageAdapter` with an R2
-// implementation. Pages and API routes import only the interface, so the
-// swap is invisible to the rest of the app.
+// Public-ish storage helpers. This module is deliberately client-safe:
+// no fs, no AWS SDK, nothing that would pull Node built-ins into the
+// browser bundle. Server-only writes live in `lib/storage.server.ts`.
+//
+// Phase-1 seed rows store full URLs (picsum.photos) directly in `key`;
+// urlFor() passes those through unchanged so the demo data keeps working.
 
-export interface StorageAdapter {
-  /** Turn an internal key into a URL the browser can load. */
-  urlFor(key: string): string;
-  /**
-   * In phase 2: produce a presigned PUT URL so the browser can upload
-   * directly to R2. For now this throws, and `/api/upload` returns a friendly
-   * "not implemented yet" response.
-   */
-  presignUpload(key: string, contentType: string): Promise<string>;
+function publicUrlBase(): string {
+  const v = process.env.NEXT_PUBLIC_R2_PUBLIC_URL ?? process.env.R2_PUBLIC_URL;
+  return v ? v.replace(/\/+$/, "") : "";
 }
 
-class LocalStorageAdapter implements StorageAdapter {
-  urlFor(key: string): string {
-    // The seed stores full URLs in `key` for convenience; once real uploads
-    // land, `key` becomes an object path and we'll prepend the bucket URL.
-    if (key.startsWith("http://") || key.startsWith("https://")) return key;
-    return `/media/${key}`;
-  }
-  async presignUpload(): Promise<string> {
-    throw new Error("Uploads land in phase 2. See DESIGN.md §6.");
-  }
+/** Turn a storage key into a URL the browser can load. */
+export function urlFor(key: string): string {
+  if (!key) return "";
+  if (key.startsWith("http://") || key.startsWith("https://")) return key;
+  const base = publicUrlBase();
+  // If env isn't set (e.g. previewing before R2 is configured) we return
+  // a harmless path — the request will 404 rather than crash the page.
+  return base ? `${base}/${key}` : `/__r2-not-configured__/${key}`;
 }
 
-export const storage: StorageAdapter = new LocalStorageAdapter();
+// Legacy compat — existing imports do `import { storage } from "@/lib/storage"`.
+export const storage = { urlFor };

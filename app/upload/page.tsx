@@ -1,9 +1,17 @@
 import NavBar from "@/components/NavBar";
 import UploadDropzone from "@/components/UploadDropzone";
+import { listAlbums } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export default function UploadPage() {
+interface Props {
+  searchParams: Promise<{ album?: string }>;
+}
+
+export default async function UploadPage({ searchParams }: Props) {
+  const albums = await listAlbums();
+  const { album: preselected } = await searchParams;
+
   return (
     <>
       <NavBar />
@@ -17,7 +25,10 @@ export default function UploadPage() {
           </p>
         </section>
 
-        <UploadDropzone />
+        <UploadDropzone
+          albums={albums}
+          preselectedAlbumId={preselected ?? null}
+        />
       </main>
     </>
   );

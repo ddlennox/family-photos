@@ -175,6 +175,62 @@ export async function listRecentAlbums(limit = 6): Promise<Album[]> {
   return rows.map(rowToAlbum);
 }
 
+/**
+ * Insert a newly-uploaded photo or video. The upload handler calls this
+ * after the blob is safely in R2. In the same transaction we bump the
+ * parent album's `updated_at` so recent-activity sorts correctly and set
+ * the cover if the album didn't have one yet.
+ */
+export async function createMedia(input: {
+  albumId: string;
+  type: "image" | "video";
+  storageKey: string;
+  thumbKey: string | null;
+  width: number;
+  height: number;
+  takenAt: Date;
+  durationSec: number | null;
+}): Promise<Media> {
+  const id = randomShortId() + randomShortId(); // ~12-char opaque id
+  await ensureReady();
+  const pool = getPool();
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const { rows } = await c.query<MediaRow>(
+      `INSERT INTO media
+         (id, album_id, type, storage_key, thumb_key, width, height, taken_at, duration_sec)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING *`,
+      [
+        id,
+        input.albumId,
+        input.type,
+        input.storageKey,
+        input.thumbKey,
+        input.width,
+        input.height,
+        input.takenAt,
+        input.durationSec,
+      ]
+    );
+    await c.query(
+      `UPDATE albums
+         SET updated_at = NOW(),
+             cover_media_id = COALESCE(cover_media_id, $2)
+       WHERE id = $1`,
+      [input.albumId, id]
+    );
+    await c.query("COMMIT");
+    return rowToMedia(rows[0]);
+  } catch (err) {
+    await c.query("ROLLBACK");
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
 // -----------------------------------------------------------------------------
 // helpers
 // -----------------------------------------------------------------------------

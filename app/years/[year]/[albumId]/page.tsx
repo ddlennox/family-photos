@@ -50,15 +50,25 @@ export default async function AlbumPage({ params }: Props) {
           >
             ← {album.year}
           </Link>
-          <h1 className="font-serif text-4xl md:text-5xl text-ink-900 mt-2">
-            {album.title}
-          </h1>
-          <p className="text-ink-500 mt-2">
-            {monthLabel} · {photos} {photos === 1 ? "photo" : "photos"}
-            {videos > 0
-              ? ` · ${videos} ${videos === 1 ? "video" : "videos"}`
-              : ""}
-          </p>
+          <div className="mt-2 flex items-start justify-between gap-4">
+            <div>
+              <h1 className="font-serif text-4xl md:text-5xl text-ink-900">
+                {album.title}
+              </h1>
+              <p className="text-ink-500 mt-2">
+                {monthLabel} · {photos} {photos === 1 ? "photo" : "photos"}
+                {videos > 0
+                  ? ` · ${videos} ${videos === 1 ? "video" : "videos"}`
+                  : ""}
+              </p>
+            </div>
+            <Link
+              href={`/upload?album=${album.id}`}
+              className="shrink-0 rounded-full bg-ink-900 text-paper text-sm font-medium px-5 py-2.5 hover:bg-ink-700 transition"
+            >
+              + Add photos
+            </Link>
+          </div>
         </section>
 
         <PhotoGrid media={media} />
