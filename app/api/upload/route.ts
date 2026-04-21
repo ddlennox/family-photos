@@ -27,6 +27,7 @@ import { mkdir, stat, unlink } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { createMedia, getAlbum } from "@/lib/db";
+import { SESSION_COOKIE, verifySession } from "@/lib/session";
 import { putFile } from "@/lib/storage.server";
 import { extractVideoThumbnail, probe } from "@/lib/thumbnail";
 
@@ -241,7 +242,25 @@ class HttpError extends Error {
   }
 }
 
+// Read the hayley_session cookie from a bare Request without relying on
+// NextRequest (keeps this route runnable as plain Web Request).
+function readSessionCookie(req: Request): string | undefined {
+  const header = req.headers.get("cookie") ?? "";
+  for (const chunk of header.split(";")) {
+    const [name, ...rest] = chunk.trim().split("=");
+    if (name === SESSION_COOKIE) return rest.join("=");
+  }
+  return undefined;
+}
+
 export async function POST(req: Request) {
+  // Middleware skips /api/upload to avoid the 10MB body buffer, so we
+  // verify the session cookie ourselves before accepting any bytes.
+  const ok = await verifySession(readSessionCookie(req));
+  if (!ok) {
+    return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  }
+
   let parsed;
   try {
     parsed = await parseMultipart(req);
