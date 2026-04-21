@@ -1,0 +1,62 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-paper text-ink-900 font-sans antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  ::selection {
+    background: rgba(194, 91, 63, 0.18);
+  }
+}
+
+@layer components {
+  /* Reusable masonry-ish grid that auto-adjusts tile size.
+     Real masonry needs JS; this CSS-only version looks clean enough
+     for phase 0 and degrades gracefully. */
+  .photo-grid {
+    display: grid;
+    gap: 4px;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+  @media (min-width: 768px) {
+    .photo-grid {
+      gap: 6px;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    }
+  }
+
+  .album-grid {
+    display: grid;
+    gap: 18px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (min-width: 768px) {
+    .album-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+  }
+  @media (min-width: 1200px) {
+    .album-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+
+  /* A soft, clickable tile. */
+  .tile {
+    @apply relative overflow-hidden rounded-2xl bg-paper-soft shadow-soft transition
+           hover:shadow-lift active:scale-[0.995];
+  }
+}
+
+/* Reduced-motion safety net. */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
