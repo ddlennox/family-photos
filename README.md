@@ -10,14 +10,14 @@ See [`DESIGN.md`](./DESIGN.md) for the full product design, page hierarchy, arch
 
 ```bash
 cp .env.example .env.local
-# edit .env.local and set APP_PASSWORD + SESSION_SECRET
+# edit .env.local and set APP_PASSWORD, SESSION_SECRET, and DATABASE_URL
 npm install
 npm run dev
 ```
 
 Open http://localhost:3000 — you'll be bounced to `/login`. Type the password you put in `.env.local`.
 
-On first run the app writes a small `data/db.json` with seeded demo albums so every screen has something to show. Delete `data/` to reset.
+For `DATABASE_URL` grab the **External Database URL** from the Render `hayley-db` dashboard. On first boot the app creates the schema and inserts a small set of demo albums so every screen has something to show; after that, real data is left alone.
 
 ---
 
@@ -35,7 +35,8 @@ On first run the app writes a small `data/db.json` with seeded demo albums so ev
 | `components/` | `NavBar`, `YearTile`, `AlbumCard`, `PhotoGrid`, `Lightbox`, `UploadDropzone`, `NewAlbumButton`, `EmptyState`. |
 | `lib/types.ts` | `Album` and `Media` shapes. |
 | `lib/auth.ts` | HMAC-signed cookie helpers (Node crypto). |
-| `lib/db.ts` | JSON-file "database". Phase 1 replaces this with Postgres. |
+| `lib/pool.ts` | Postgres pool + idempotent schema/seed migration. |
+| `lib/db.ts` | Postgres-backed data layer — same API the UI uses. |
 | `lib/storage.ts` | Storage adapter interface. Phase 2 replaces the local impl with R2. |
 | `lib/seed.ts` | Demo albums & placeholder photos for the first-run experience. |
 | `tailwind.config.ts` | Design tokens — the `paper`, `ink`, and `accent` palette. |
@@ -47,7 +48,6 @@ All seven routes from `DESIGN.md` section 2 exist and render real (stub) data. N
 ## What doesn't work yet (by design)
 
 - **Uploads** — the dropzone accepts files and shows them in a list, but uploading to storage is phase 2. The UI is there so you can see the flow; wiring is deliberate next work.
-- **Postgres** — the JSON file is fine for local dev and will fall over immediately under concurrent writes in production. Phase 1.
 - **Real auth-sharing with the portal** — set `APP_PASSWORD` to the same value the portal uses and your family types it once per service. A proper token handoff is phase 4.
 
 Each is called out in `DESIGN.md` section 6 with an estimated time cost.

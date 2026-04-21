@@ -1,40 +1,75 @@
-// A very small JSON-file "database". Phase 1 swaps this out for Postgres.
+// Postgres-backed data layer. All pages and API routes import from here.
 //
-// Design note: keeping the API small and promise-based means the swap is a
-// drop-in — only this file changes, not any of the pages or API routes.
+// Public API is unchanged from the JSON-file version it replaced — same nine
+// functions, same shapes. That's deliberate: swapping storage should not
+// ripple into the UI layer.
 
-import fs from "node:fs/promises";
-import path from "node:path";
-import { Album, AlbumSection, Media, SECTION_ORDER } from "./types";
-import { seedAlbums, seedMedia } from "./seed";
+import type { QueryResultRow } from "pg";
+import { Album, AlbumSection, Media } from "./types";
+import { ensureReady, getPool } from "./pool";
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const DB_PATH = path.join(DATA_DIR, "db.json");
+// -----------------------------------------------------------------------------
+// Row mappers — snake_case Postgres rows → camelCase TS shapes
+// -----------------------------------------------------------------------------
 
-interface Snapshot {
-  albums: Album[];
-  media: Media[];
+interface AlbumRow {
+  id: string;
+  title: string;
+  year: number;
+  section: AlbumSection;
+  cover_media_id: string | null;
+  created_at: Date;
+  updated_at: Date;
 }
 
-async function readSnapshot(): Promise<Snapshot> {
-  try {
-    const raw = await fs.readFile(DB_PATH, "utf8");
-    return JSON.parse(raw) as Snapshot;
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      // First run — seed with demo data so the UI has something to show.
-      const seed: Snapshot = { albums: seedAlbums, media: seedMedia };
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(DB_PATH, JSON.stringify(seed, null, 2), "utf8");
-      return seed;
-    }
-    throw err;
-  }
+interface MediaRow {
+  id: string;
+  album_id: string;
+  type: "image" | "video";
+  storage_key: string;
+  thumb_key: string | null;
+  width: number;
+  height: number;
+  taken_at: Date;
+  uploaded_at: Date;
+  duration_sec: number | null;
 }
 
-async function writeSnapshot(snap: Snapshot): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(DB_PATH, JSON.stringify(snap, null, 2), "utf8");
+function rowToAlbum(r: AlbumRow): Album {
+  return {
+    id: r.id,
+    title: r.title,
+    year: r.year,
+    section: r.section,
+    coverMediaId: r.cover_media_id,
+    createdAt: r.created_at.toISOString(),
+    updatedAt: r.updated_at.toISOString(),
+  };
+}
+
+function rowToMedia(r: MediaRow): Media {
+  const base: Media = {
+    id: r.id,
+    albumId: r.album_id,
+    type: r.type,
+    key: r.storage_key,
+    width: r.width,
+    height: r.height,
+    takenAt: r.taken_at.toISOString(),
+    uploadedAt: r.uploaded_at.toISOString(),
+  };
+  if (r.thumb_key) base.thumbKey = r.thumb_key;
+  if (r.duration_sec != null) base.durationSec = r.duration_sec;
+  return base;
+}
+
+async function query<Row extends QueryResultRow>(
+  text: string,
+  params: unknown[] = []
+) {
+  await ensureReady();
+  const pool = getPool();
+  return pool.query<Row>(text, params);
 }
 
 // -----------------------------------------------------------------------------
@@ -42,31 +77,47 @@ async function writeSnapshot(snap: Snapshot): Promise<void> {
 // -----------------------------------------------------------------------------
 
 export async function listAlbums(): Promise<Album[]> {
-  const { albums } = await readSnapshot();
-  return albums;
+  const { rows } = await query<AlbumRow>(
+    "SELECT * FROM albums ORDER BY year DESC, updated_at DESC"
+  );
+  return rows.map(rowToAlbum);
 }
 
 export async function listAlbumsByYear(year: number): Promise<Album[]> {
-  const all = await listAlbums();
-  return all
-    .filter((a) => a.year === year)
-    .sort((a, b) => {
-      const sa = SECTION_ORDER.indexOf(a.section);
-      const sb = SECTION_ORDER.indexOf(b.section);
-      if (sa !== sb) return sa - sb;
-      return a.title.localeCompare(b.title);
-    });
+  // Order mirrors the old JSON-file version: holidays → events → general → random,
+  // then by title. The CASE keeps us from exposing section ordering in SQL
+  // scattered across the codebase.
+  const { rows } = await query<AlbumRow>(
+    `SELECT *
+     FROM albums
+     WHERE year = $1
+     ORDER BY
+       CASE section
+         WHEN 'holidays' THEN 0
+         WHEN 'events'   THEN 1
+         WHEN 'general'  THEN 2
+         WHEN 'random'   THEN 3
+         ELSE 4
+       END,
+       title ASC`,
+    [year]
+  );
+  return rows.map(rowToAlbum);
 }
 
 export async function listYears(): Promise<number[]> {
-  const albums = await listAlbums();
-  const years = Array.from(new Set(albums.map((a) => a.year)));
-  return years.sort((a, b) => b - a);
+  const { rows } = await query<{ year: number }>(
+    "SELECT DISTINCT year FROM albums ORDER BY year DESC"
+  );
+  return rows.map((r) => r.year);
 }
 
 export async function getAlbum(id: string): Promise<Album | null> {
-  const { albums } = await readSnapshot();
-  return albums.find((a) => a.id === id) ?? null;
+  const { rows } = await query<AlbumRow>(
+    "SELECT * FROM albums WHERE id = $1",
+    [id]
+  );
+  return rows[0] ? rowToAlbum(rows[0]) : null;
 }
 
 export async function createAlbum(input: {
@@ -74,27 +125,19 @@ export async function createAlbum(input: {
   year: number;
   section: AlbumSection;
 }): Promise<Album> {
-  const snap = await readSnapshot();
-  const now = new Date().toISOString();
-  const album: Album = {
-    id: slugify(input.title) + "-" + randomShortId(),
-    title: input.title.trim(),
-    year: input.year,
-    section: input.section,
-    coverMediaId: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-  snap.albums.push(album);
-  await writeSnapshot(snap);
-  return album;
+  const id = slugify(input.title) + "-" + randomShortId();
+  const { rows } = await query<AlbumRow>(
+    `INSERT INTO albums (id, title, year, section)
+     VALUES ($1, $2, $3, $4)
+     RETURNING *`,
+    [id, input.title.trim(), input.year, input.section]
+  );
+  return rowToAlbum(rows[0]);
 }
 
 export async function deleteAlbum(id: string): Promise<void> {
-  const snap = await readSnapshot();
-  snap.albums = snap.albums.filter((a) => a.id !== id);
-  snap.media = snap.media.filter((m) => m.albumId !== id);
-  await writeSnapshot(snap);
+  // ON DELETE CASCADE on media.album_id cleans up photos automatically.
+  await query("DELETE FROM albums WHERE id = $1", [id]);
 }
 
 // -----------------------------------------------------------------------------
@@ -102,30 +145,34 @@ export async function deleteAlbum(id: string): Promise<void> {
 // -----------------------------------------------------------------------------
 
 export async function listMediaByAlbum(albumId: string): Promise<Media[]> {
-  const { media } = await readSnapshot();
-  return media
-    .filter((m) => m.albumId === albumId)
-    .sort((a, b) => a.takenAt.localeCompare(b.takenAt));
+  const { rows } = await query<MediaRow>(
+    "SELECT * FROM media WHERE album_id = $1 ORDER BY taken_at ASC",
+    [albumId]
+  );
+  return rows.map(rowToMedia);
 }
 
 export async function listRandomFeed(limit = 60): Promise<Media[]> {
-  const { media, albums } = await readSnapshot();
-  const randomAlbumIds = new Set(
-    albums.filter((a) => a.section === "random").map((a) => a.id)
+  // "Random" here = anything in a section='random' album, PLUS all videos.
+  // Newest first, capped at `limit`.
+  const { rows } = await query<MediaRow>(
+    `SELECT m.*
+     FROM media m
+     JOIN albums a ON a.id = m.album_id
+     WHERE a.section = 'random' OR m.type = 'video'
+     ORDER BY m.taken_at DESC
+     LIMIT $1`,
+    [limit]
   );
-  const feed = media
-    .filter((m) => randomAlbumIds.has(m.albumId) || m.type === "video")
-    .sort((a, b) => b.takenAt.localeCompare(a.takenAt))
-    .slice(0, limit);
-  return feed;
+  return rows.map(rowToMedia);
 }
 
 export async function listRecentAlbums(limit = 6): Promise<Album[]> {
-  const { albums } = await readSnapshot();
-  return albums
-    .slice()
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, limit);
+  const { rows } = await query<AlbumRow>(
+    "SELECT * FROM albums ORDER BY updated_at DESC LIMIT $1",
+    [limit]
+  );
+  return rows.map(rowToAlbum);
 }
 
 // -----------------------------------------------------------------------------
@@ -133,13 +180,15 @@ export async function listRecentAlbums(limit = 6): Promise<Album[]> {
 // -----------------------------------------------------------------------------
 
 function slugify(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)+/g, "")
-    .slice(0, 40) || "album";
+  return (
+    s
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)+/g, "")
+      .slice(0, 40) || "album"
+  );
 }
 
 function randomShortId(): string {
