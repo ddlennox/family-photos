@@ -32,7 +32,7 @@ import { putFile } from "@/lib/storage.server";
 import { extractVideoThumbnail, probe } from "@/lib/thumbnail";
 
 export const runtime = "nodejs";
-export const maxDuration = 300; // 5 minutes for large video uploads
+export const maxDuration = 900; // 15 minutes — large videos on slow upstreams
 export const dynamic = "force-dynamic";
 
 interface ParsedFile {
@@ -66,8 +66,12 @@ async function parseMultipart(
   const bb = busboy({
     headers: { "content-type": contentType },
     limits: {
-      // 2GB per file — we'd rather reject gracefully than run /tmp out.
-      fileSize: 2 * 1024 * 1024 * 1024,
+      // 5GB per file. We write the full upload to /tmp (ffmpeg needs
+      // random-access for thumbnail seeking) and Render's Starter plan
+      // gives ~4GB ephemeral disk, so anything bigger risks a disk-full
+      // error. For >5GB files we'd want direct-to-R2 multipart uploads
+      // with presigned URLs — a rewrite of this whole flow.
+      fileSize: 5 * 1024 * 1024 * 1024,
       files: 50,
     },
   });

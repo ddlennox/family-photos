@@ -2,15 +2,36 @@
 // in /tmp (the upload handler writes a local copy first); ffmpeg pulls a
 // single frame out at the 1-second mark and writes a JPEG next to it.
 //
-// Uses the statically-linked ffmpeg binary bundled by `ffmpeg-static` so the
-// Render build doesn't need a separate apt-get install.
+// Binary resolution:
+//   1. `ffmpeg-static` package if its bundled binary actually exists on disk.
+//      This is the fast path for local dev on macOS.
+//   2. System `/usr/bin/ffmpeg` — always present on Render's Debian image and
+//      reliable in production. Next.js 15 webpack-bundles the `ffmpeg-static`
+//      module and rewrites __dirname, so the path it returns at runtime
+//      points into .next/server/chunks/ where the binary isn't, which is
+//      why thumbnails silently failed in the first prod deploy.
+//   3. Let fluent-ffmpeg look up ffmpeg on PATH as a last resort.
 
-import ffmpegPath from "ffmpeg-static";
+import ffmpegStatic from "ffmpeg-static";
 import ffmpeg from "fluent-ffmpeg";
+import { existsSync } from "fs";
 import { stat } from "fs/promises";
 import { dirname, basename } from "path";
 
-if (ffmpegPath) ffmpeg.setFfmpegPath(ffmpegPath as unknown as string);
+function resolveBinary(staticPath: string | null, systemPath: string): string | null {
+  if (staticPath && existsSync(staticPath)) return staticPath;
+  if (existsSync(systemPath)) return systemPath;
+  return null;
+}
+
+const ffmpegBin = resolveBinary(
+  ffmpegStatic as unknown as string | null,
+  "/usr/bin/ffmpeg"
+);
+const ffprobeBin = resolveBinary(null, "/usr/bin/ffprobe");
+
+if (ffmpegBin) ffmpeg.setFfmpegPath(ffmpegBin);
+if (ffprobeBin) ffmpeg.setFfprobePath(ffprobeBin);
 
 export interface ThumbnailResult {
   path: string;
