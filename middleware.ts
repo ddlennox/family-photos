@@ -32,10 +32,13 @@ export async function middleware(req: NextRequest) {
 
 export const config = {
   matcher: [
-    // Run on everything except static assets and /api/upload.
-    // We exclude /api/upload because middleware buffers request bodies
-    // (10MB cap by default) which breaks photo/video uploads. The route
-    // handler authenticates itself via the same hayley_session cookie.
+    // Run on everything except static assets and any /api/upload* route.
+    // /api/upload (legacy multipart) was excluded because middleware
+    // buffers request bodies (10MB cap) and that broke video uploads.
+    // The phase-3 direct-to-R2 routes (/api/upload-init, /api/upload-part-url,
+    // /api/upload-complete, /api/upload-abort) take small JSON bodies so
+    // the body-buffer isn't an issue, but they already do their own
+    // session verification, so keeping the prefix exclusion is simplest.
     "/((?!_next/static|_next/image|favicon.ico|robots.txt|api/upload|.*\\..*).*)",
   ],
 };

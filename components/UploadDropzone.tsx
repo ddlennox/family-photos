@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Album, SECTION_LABELS } from "@/lib/types";
+import { uploadFile } from "@/lib/upload-client";
 
 interface Props {
   albums: Album[];
@@ -21,6 +22,7 @@ export default function UploadDropzone({ albums, preselectedAlbumId }: Props) {
   const [status, setStatus] = useState<Status>("idle");
   const [progress, setProgress] = useState(0); // 0..1
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   // Group albums by year for a cleaner <select>.
   const grouped = useMemo(() => {
@@ -60,52 +62,58 @@ export default function UploadDropzone({ albums, preselectedAlbumId }: Props) {
     }
     if (files.length === 0) return;
 
-    const form = new FormData();
-    form.append("albumId", albumId);
-    for (const f of files) form.append("file", f, f.name);
+    // Total bytes drives the progress bar. For each file we also upload a
+    // ~50–200KB thumbnail (negligible vs the file itself), so fileSize alone
+    // is close enough for a smooth progress display.
+    const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+    let loadedBytes = 0;
+    const onProgressDelta = (delta: number) => {
+      loadedBytes += delta;
+      // Clamp — browsers sometimes report slightly over total due to thumbs.
+      const pct = Math.min(1, loadedBytes / totalBytes);
+      setProgress(pct);
+    };
 
     setStatus("uploading");
     setProgress(0);
     setErrorMsg(null);
 
-    // XHR (not fetch) because it's the only way to get upload progress on
-    // the request body. Fetch's ReadableStream upload progress isn't
-    // widely supported yet (esp. on iOS Safari).
-    await new Promise<void>((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/upload");
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) setProgress(e.loaded / e.total);
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          setStatus("success");
-          const selected = albums.find((a) => a.id === albumId);
-          // Redirect to the album so the new photos show up immediately.
-          if (selected) {
-            router.push(`/years/${selected.year}/${selected.id}`);
-            router.refresh();
-          } else {
-            router.refresh();
-          }
-        } else {
-          try {
-            const data = JSON.parse(xhr.responseText);
-            setErrorMsg(data.error || "Upload failed");
-          } catch {
-            setErrorMsg(`Upload failed (${xhr.status})`);
-          }
-          setStatus("error");
-        }
-        resolve();
-      };
-      xhr.onerror = () => {
-        setErrorMsg("Network error — try again");
-        setStatus("error");
-        resolve();
-      };
-      xhr.send(form);
-    });
+    const abort = new AbortController();
+    abortRef.current = abort;
+
+    try {
+      // Files are uploaded sequentially but each one internally uses 4
+      // parallel streams to R2. Going fully parallel across files would
+      // saturate the connection and starve per-file progress — worse UX
+      // even if it finishes the same total-wall-clock time.
+      for (const f of files) {
+        await uploadFile({
+          file: f,
+          albumId,
+          onProgressDelta,
+          signal: abort.signal,
+        });
+      }
+      setStatus("success");
+      const selected = albums.find((a) => a.id === albumId);
+      if (selected) {
+        router.push(`/years/${selected.year}/${selected.id}`);
+      }
+      router.refresh();
+    } catch (err) {
+      if (abort.signal.aborted) {
+        setErrorMsg("Upload cancelled.");
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Upload failed");
+      }
+      setStatus("error");
+    } finally {
+      abortRef.current = null;
+    }
+  }
+
+  function cancel() {
+    abortRef.current?.abort();
   }
 
   const hasAlbums = albums.length > 0;
@@ -219,7 +227,16 @@ export default function UploadDropzone({ albums, preselectedAlbumId }: Props) {
               </div>
               <div className="mt-2 text-sm text-ink-500 text-center">
                 Uploading… {Math.round(progress * 100)}%
-                {progress >= 1 && " · processing on server"}
+                {progress >= 1 && " · finalizing"}
+              </div>
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={cancel}
+                  className="text-sm text-ink-500 underline hover:text-ink-900"
+                >
+                  Cancel
+                </button>
               </div>
             </div>
           ) : (
