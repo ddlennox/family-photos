@@ -140,6 +140,46 @@ export async function deleteAlbum(id: string): Promise<void> {
   await query("DELETE FROM albums WHERE id = $1", [id]);
 }
 
+/**
+ * Rename an album (currently only `title` is editable). Returns the updated
+ * row, or null if the id doesn't exist. updated_at is bumped so the album
+ * jumps to the top of "Recent" — desirable when the user actively edits it.
+ */
+export async function updateAlbum(
+  id: string,
+  patch: { title: string }
+): Promise<Album | null> {
+  const { rows } = await query<AlbumRow>(
+    `UPDATE albums
+       SET title = $2,
+           updated_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [id, patch.title.trim()]
+  );
+  return rows[0] ? rowToAlbum(rows[0]) : null;
+}
+
+/**
+ * Return all storage keys (main + thumb) for an album. Used by the album
+ * delete flow to clean up R2 *before* the row is gone — once CASCADE fires,
+ * we'd lose the keys and orphan the objects in R2.
+ */
+export async function listMediaKeysByAlbum(
+  albumId: string
+): Promise<string[]> {
+  const { rows } = await query<{ storage_key: string; thumb_key: string | null }>(
+    "SELECT storage_key, thumb_key FROM media WHERE album_id = $1",
+    [albumId]
+  );
+  const keys: string[] = [];
+  for (const r of rows) {
+    keys.push(r.storage_key);
+    if (r.thumb_key) keys.push(r.thumb_key);
+  }
+  return keys;
+}
+
 // -----------------------------------------------------------------------------
 // Media
 // -----------------------------------------------------------------------------
@@ -223,6 +263,59 @@ export async function createMedia(input: {
     );
     await c.query("COMMIT");
     return rowToMedia(rows[0]);
+  } catch (err) {
+    await c.query("ROLLBACK");
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
+/**
+ * Delete a single media row. Returns the storage keys we just freed so the
+ * caller can clean them up in R2. Returns null if the id doesn't exist.
+ *
+ * If this was the album's cover, we also clear cover_media_id — otherwise
+ * the album page would silently render a broken cover. We don't pick a new
+ * cover here; createMedia()'s COALESCE will set one the next time something
+ * is uploaded, which feels like the least-surprising behaviour.
+ */
+export async function deleteMedia(
+  id: string
+): Promise<{ storageKey: string; thumbKey: string | null; albumId: string } | null> {
+  await ensureReady();
+  const pool = getPool();
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const { rows } = await c.query<{
+      storage_key: string;
+      thumb_key: string | null;
+      album_id: string;
+    }>(
+      `DELETE FROM media
+       WHERE id = $1
+       RETURNING storage_key, thumb_key, album_id`,
+      [id]
+    );
+    if (rows.length === 0) {
+      await c.query("ROLLBACK");
+      return null;
+    }
+    const row = rows[0];
+    await c.query(
+      `UPDATE albums
+         SET cover_media_id = NULL,
+             updated_at = NOW()
+       WHERE id = $1 AND cover_media_id = $2`,
+      [row.album_id, id]
+    );
+    await c.query("COMMIT");
+    return {
+      storageKey: row.storage_key,
+      thumbKey: row.thumb_key,
+      albumId: row.album_id,
+    };
   } catch (err) {
     await c.query("ROLLBACK");
     throw err;

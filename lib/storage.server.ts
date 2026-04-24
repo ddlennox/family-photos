@@ -9,6 +9,8 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -194,4 +196,46 @@ export async function abortMultipartUpload(
       UploadId: uploadId,
     })
   );
+}
+
+// ---------------------------------------------------------------------------
+// Deletes
+//
+// Used by /api/media/[id] (DELETE) and the album-delete flow. We treat R2
+// failures as non-fatal: the DB row is the source of truth, so an orphaned
+// object is annoying-but-recoverable, whereas a stuck DB row would actively
+// confuse the UI. Callers should still log failures so we can sweep them up.
+// ---------------------------------------------------------------------------
+
+/** Delete a single object. Resolves even if the key didn't exist. */
+export async function deleteObject(key: string): Promise<void> {
+  await client().send(
+    new DeleteObjectCommand({
+      Bucket: env().bucket,
+      Key: key,
+    })
+  );
+}
+
+/**
+ * Delete many objects in a single round-trip. R2 caps DeleteObjects at 1000
+ * keys per call — we chunk to be safe. Returns nothing; check server logs if
+ * something goes wrong. Used by album delete to clean up all media at once.
+ */
+export async function deleteObjects(keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const e = env();
+  const c = client();
+  for (let i = 0; i < keys.length; i += 1000) {
+    const chunk = keys.slice(i, i + 1000);
+    await c.send(
+      new DeleteObjectsCommand({
+        Bucket: e.bucket,
+        Delete: {
+          Objects: chunk.map((Key) => ({ Key })),
+          Quiet: true,
+        },
+      })
+    );
+  }
 }

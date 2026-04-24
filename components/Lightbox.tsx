@@ -1,5 +1,19 @@
 "use client";
 
+// Fullscreen photo/video viewer.
+//
+// Two performance tricks make first-open feel instant on slow connections:
+//
+// 1. Blur-up backdrop. We already have a small JPEG thumbnail at thumbKey,
+//    so we paint that first (scaled + blurred) and fade in the full-res
+//    image once it loads. The user always sees *something* immediately.
+//
+// 2. Neighbor preload. As soon as the user lands on index N, we kick off
+//    background image fetches for N-1 and N+1. By the time they swipe,
+//    those are already in the browser cache so the next image is instant.
+//
+// Videos skip both tricks — the <video> element handles its own buffering.
+
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { Media } from "@/lib/types";
@@ -28,6 +42,30 @@ export default function Lightbox({ media, startIndex, onClose }: Props) {
       document.body.style.overflow = "";
     };
   }, [media.length, onClose]);
+
+  // Preload the neighbours' full-res images so a swipe is already cached.
+  // Plain Image() requests warm the HTTP cache without rendering anything.
+  // Skip videos — preloading a multi-MB MP4 just to maybe-watch it is rude
+  // to whoever's on a phone plan.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const targets: number[] = [];
+    if (index + 1 < media.length) targets.push(index + 1);
+    if (index - 1 >= 0) targets.push(index - 1);
+    const refs: HTMLImageElement[] = [];
+    for (const n of targets) {
+      const m = media[n];
+      if (!m || m.type !== "image") continue;
+      const img = new window.Image();
+      img.decoding = "async";
+      img.src = storage.urlFor(m.key);
+      refs.push(img);
+    }
+    return () => {
+      // Cancel in-flight loads when the user moves on quickly.
+      for (const img of refs) img.src = "";
+    };
+  }, [index, media]);
 
   const current = media[index];
 
@@ -106,15 +144,7 @@ export default function Lightbox({ media, startIndex, onClose }: Props) {
         onClick={(e) => e.stopPropagation()}
       >
         {current.type === "image" ? (
-          <Image
-            key={current.id}
-            src={storage.urlFor(current.key)}
-            alt=""
-            fill
-            sizes="100vw"
-            className="object-contain"
-            priority
-          />
+          <Slide media={current} />
         ) : (
           <video
             key={current.id}
@@ -131,5 +161,55 @@ export default function Lightbox({ media, startIndex, onClose }: Props) {
         {index + 1} / {media.length}
       </div>
     </div>
+  );
+}
+
+/**
+ * Renders the current image with a blur-up backdrop. Both layers fill the
+ * viewport with object-contain so portrait/landscape both look right. The
+ * thumbnail is upscaled and blurred — barely noticeable as "low quality"
+ * once the full-res image fades in on top.
+ */
+function Slide({ media }: { media: Media }) {
+  const [fullLoaded, setFullLoaded] = useState(false);
+  // Reset the loaded flag whenever the slide changes so the blur backdrop
+  // shows again instead of flashing the previous photo.
+  useEffect(() => {
+    setFullLoaded(false);
+  }, [media.id]);
+
+  const fullUrl = storage.urlFor(media.key);
+  const thumbUrl = storage.urlFor(media.thumbKey ?? media.key);
+
+  return (
+    <>
+      {/* Blur backdrop — only shown while the full-res image hasn't arrived.
+          It uses the cached thumbnail (already loaded by PhotoGrid) so it's
+          essentially instant on first open. */}
+      {!fullLoaded && media.thumbKey && (
+        <Image
+          key={`blur-${media.id}`}
+          src={thumbUrl}
+          alt=""
+          fill
+          sizes="100vw"
+          className="object-contain blur-2xl scale-110 opacity-80"
+          priority
+        />
+      )}
+      <Image
+        key={`full-${media.id}`}
+        src={fullUrl}
+        alt=""
+        fill
+        sizes="100vw"
+        className={
+          "object-contain transition-opacity duration-300 " +
+          (fullLoaded ? "opacity-100" : "opacity-0")
+        }
+        onLoad={() => setFullLoaded(true)}
+        priority
+      />
+    </>
   );
 }
